@@ -1,7 +1,10 @@
 ---
 # defaults file for sa-chatops-errbot
 
-option_install_python: true
+# Legacy option_install_python (vendored Python 3.7.2 source build) was
+# dropped: errbot 6.x needs Python >= 3.10, which every supported distro
+# ships (EL9 gets the distro python3.12 package — see vars/main.yml).
+
 option_install_supervisor: false
 
 errbot_user: errbot
@@ -12,28 +15,45 @@ errbot_venv_dir: "{{ errbot_install_dir }}/venv"
 errbot_data_dir: "{{ errbot_install_dir }}/data"
 errbot_log_dir: "/var/log/errbot"
 
-errbot_startup: systemd # systemd | supervisor
+errbot_startup: systemd # systemd | supervisor. "systemd" means the native
+                        # service manager: an OpenRC unit is rendered on
+                        # OpenRC hosts (Alpine).
 
-errbot_extra_deps: []
-
+# errbot is installed unpinned from PyPI (tracks the upstream recommended
+# release; observed upstream latest at port time: 6.2.1, 2026-06-06).
+# errbot 6.2.0 removed the built-in Slack/SlackRTM backends — the Slack
+# backend now ships as the `slack` pip extra (errbot-backend-slackv3).
+# The legacy `slackclient` package (Slack RTM API, discontinued 2019) is
+# no longer installed.
+errbot_backend_extras:
+  Slack: slack
+  # Built-in backends (IRC / Telegram / XMPP) have their own extras:
+  # irc | telegram | xmpp
 errbot_effective_backend: "Slack"
+
+# BACKEND in config.py must match the backend PLUGIN name, not the selector:
+# the errbot[slack] extra ships its plugin named SlackV3 (plug file
+# [Core] Name = SlackV3, Module = slackv3) — a config saying 'Slack' fails at
+# startup with PluginNotFoundException. Map future external backends here
+# explicitly; unmapped backends render as-is.
+errbot_backend_plugin_names:
+  Slack: SlackV3
+errbot_config_backend: "{{ errbot_backend_plugin_names[errbot_effective_backend] | default(errbot_effective_backend) }}"
 errbot_effective_token: "ed4b74d62833267d98aa99f312ff04"
 
-# python 3
-role_dir: "{{role_path}}"
-python_version: "3.7.2"
+# Extra pip packages installed into the bot venv (plugin deps etc).
+errbot_extra_deps: []
 
 # supervisor
 option_oldstyle_supervisord_compatibility: false
 supervisor_conf_file: /etc/supervisor/supervisord.conf
 supervisor_confd_path: /etc/supervisor/conf.d
 
-# python
-
-epel_release_version: "{{ansible_distribution_major_version}}"
+# epel is needed on EL only when errbot_startup == supervisor (the
+# supervisor package lives in EPEL there).
 option_install_epel: true
 
-# errbot deep insides 
+# errbot deep insides
 # trepanated  http://errbot.io/en/latest/_downloads/config-template.py
 
 # ########################################################
@@ -44,7 +64,7 @@ option_install_epel: true
 
 # Commercial backends:
 # 'Campfire' - see https://campfirenow.com/ (follow instructions from https://github.com/errbotio/err-backend-campfire)
-# 'Hipchat'  - see https://www.hipchat.com/
+# 'Hipchat' - see https://www.hipchat.com/ (service discontinued; removed from errbot)
 # 'Slack'    - see https://slack.com/
 # 'Gitter'   - see https://gitter.im/ (follow instructions from https://github.com/errbotio/err-backend-gitter)
 
@@ -110,8 +130,7 @@ errbot_autoinstall_deps: yes
 errbot_log_file: '{{ errbot_log_dir }}/err.log'
 
 # The verbosity level of logging that is done to the above logfile, and to
-# the console. This takes the standard Python logging levels, DEBUG, INFO,
-# WARN, ERROR. For more info, see http://docs.python.org/library/logging.html
+# the console. This takes the standard Python logging levels, DEBUG, INFO, WARN, ERROR. For more info, see http://docs.python.org/library/logging.html
 #
 # If you encounter any issues with Err, please set your log level to
 # logging.DEBUG and attach a log with your bug report to aid the developers
@@ -306,9 +325,9 @@ errbot_xmpp_feature_mechanisms: {}
 
 # Modify the default keep-alive interval. By default, Errbot will send
 # some whitespace to the XMPP server every 300 seconds to keep the TCP
-# connection alive. On some servers, or when running Errbot from behind
-# a NAT router, the default might not be fast enough and you will need
-# to set it to a lower value.
+# connection alive. On some servers, or when running Errbot from behind a
+# NAT router, the default might not be fast enough and you will need to
+# set it to a lower value.
 #
 # It has been reported that HipChat also times out without setting this
 # to a lower value (60 seems to work well with HipChat)
@@ -335,7 +354,7 @@ errbot_irc_reconnect_on_disconnect: 5  # Reconnect back to a channel after a dis
 
 # The pattern to build a user representation from for ACL matches.
 # The default is "{nick}!{user}@{host}" which results in "zoni!zoni@ams1.groenen.me"
-# for the user zoni connecting from ams1.groenen.me.
+# for the user zoni connecting from ams1.groenen.co.uk.
 # Available substitution variables:
 #   {nick}  ->  The nickname of the user
 #   {user}  ->  The username of the user

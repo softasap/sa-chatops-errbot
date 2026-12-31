@@ -1,0 +1,116 @@
+---
+# Verify sa-chatops-errbot (docker scenario): same shape as the default
+# scenario but WITHOUT systemd-dependent assertions (containers may lack
+# systemd as PID 1; docker_test is set by the docker converge).
+- name: Verify sa-chatops-errbot installation
+  hosts: all
+  gather_facts: true
+  become: true
+  vars:
+    is_docker: "{{ docker_test | default(false) }}"
+    errbot_bin: /opt/errbot/venv/bin/errbot
+    errbot_venv_python: /opt/errbot/venv/bin/python
+    errbot_config: /opt/errbot/config.py
+  tasks:
+    - name: Verify | Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+    - name: Verify | Collect installed package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Assert venv interpreter is installed
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.packages.keys() | select('match', '^(python3|python3.12)$') | list | length > 0
+        fail_msg: "no python3 interpreter package found among {{ ansible_facts.packages.keys() | select('match', '^python') | list }}"
+        success_msg: "python3 interpreter package present"
+
+    - name: Verify | Assert layout (venv, data dir, log dir, config)
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+      register: errbot_layout
+      loop:
+        - { path: /opt/errbot/venv/bin/errbot, what: errbot venv binary }
+        - { path: /opt/errbot/config.py, what: rendered config.py }
+        - { path: /opt/errbot/config-template.py, what: rendered config-template.py }
+        - { path: /opt/errbot/data, what: bot data dir }
+        - { path: /var/log/errbot, what: bot log dir }
+
+    - name: Verify | Assert all layout entries exist
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+        fail_msg: "{{ item.item.what }} missing at {{ item.item.path }}"
+        success_msg: "{{ item.item.what }} present"
+      loop: "{{ errbot_layout.results }}"
+
+    # --- GOLD: the installed stack actually executes ---
+    - name: Verify | GOLD import round-trip via the venv python
+      ansible.builtin.command:
+        argv:
+          - "{{ errbot_venv_python }}"
+          - -c
+          - "import errbot; from errbot.version import VERSION; print(VERSION)"
+      changed_when: false
+      register: errbot_import
+
+    - name: Verify | Report observed errbot library version
+      ansible.builtin.debug:
+        msg: "observed errbot {{ errbot_import.stdout | trim }} on {{ ansible_distribution }} {{ ansible_distribution_version }} ({{ ansible_os_family }})"
+
+    - name: Verify | GOLD run installed errbot binary --version (absolute path)
+      ansible.builtin.command: "{{ errbot_bin }} --version"
+      changed_when: false
+      register: errbot_version
+
+    - name: Verify | Assert binary version matches the imported library version
+      ansible.builtin.assert:
+        that:
+          - errbot_version.stdout is contains (errbot_import.stdout | trim)
+        fail_msg: "errbot --version reported '{{ errbot_version.stdout | trim }}' but venv python imports errbot {{ errbot_import.stdout | trim }}"
+        success_msg: "errbot binary and venv library agree on version {{ errbot_import.stdout | trim }}"
+
+    - name: Verify | GOLD rendered config.py executes as Python in the venv
+      ansible.builtin.command:
+        argv:
+          - "{{ errbot_venv_python }}"
+          - -c
+          - "exec(open('{{ errbot_config }}').read()); print('config-ok')"
+      changed_when: false
+      register: errbot_config_exec
+
+    - name: Verify | Assert config round-trip succeeded
+      ansible.builtin.assert:
+        that:
+          - "'config-ok' in errbot_config_exec.stdout"
+        fail_msg: "rendered config.py failed to exec: {{ errbot_config_exec.stderr | default('') }}"
+        success_msg: "rendered config.py parses and executes under the venv python"
+
+    - name: Verify | Assert systemd unit is installed
+      ansible.builtin.stat:
+        path: /etc/systemd/system/errbot.service
+      register: errbot_unit
+      when: not is_docker
+
+    - name: Verify | Assert systemd unit file exists
+      ansible.builtin.assert:
+        that:
+          - errbot_unit.stat.exists
+        fail_msg: "/etc/systemd/system/errbot.service missing"
+        success_msg: "systemd unit present"
+      when: not is_docker
+
+    - name: Verify | Collect service facts
+      ansible.builtin.service_facts:
+      when: not is_docker
+
+    - name: Verify | Assert errbot service is running (systemd platforms)
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services['errbot.service'] is defined
+          - ansible_facts.services['errbot.service'].state == 'running'
+        fail_msg: "errbot.service not running: {{ ansible_facts.services.get('errbot.service', 'not registered') }}"
+        success_msg: "errbot.service running"
+      when: not is_docker

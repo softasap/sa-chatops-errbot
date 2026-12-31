@@ -1,85 +1,234 @@
 ---
-# useradd --no-create-home --no-user-group -g nogroup -s /bin/false errbot
-  - name: Errbot | create user
-    user:
-      name: "{{ errbot_user }}"
-      create_home: no
-      shell: /bin/false
-      system: yes
-    become: yes
-    tags:
-      - errbot
+# errbot installation: distro-tracked python3 venv + unpinned pip errbot
+# (tracks upstream 6.x), service unit, config templates.
+# Service restart is deliberately inline (registers + conditional task), not
+# a handler — role handlers are not reliably reachable via notify from
+# include_role flows under ansible 2.18 (sa-docker precedent).
 
-  - name: Errbot | Ensure directories
-    file: path="{{ item }}" state="directory"
-    with_items:
-      - "{{ errbot_install_dir }}"
-      - "{{ errbot_venv_dir }}"
-      - "{{ errbot_extra_backend_dir }}"
-    become: yes
-    tags:
-      - errbot
+- name: Errbot | Install python3 + venv support packages
+  ansible.builtin.package:
+    name: "{{ errbot_python_packages[ansible_facts['os_family']] | default(errbot_python_packages['Debian']) }}"
+    state: present
+  become: true
+  retries: 3
+  delay: 10
+  register: errbot_python_install
+  until: errbot_python_install is not failed
+  tags:
+    - errbot
 
-  - name: Errbot | Ensure writeable directories
-    file: path="{{ item }}" state="directory" owner="{{ errbot_user }}"
-    with_items:
-      - "{{ errbot_data_dir }}"
-      - "{{ errbot_log_dir }}"
-    become: yes
-    tags:
-      - errbot
+- name: Errbot | Install EPEL repository (EL + supervisor startup)
+  ansible.builtin.package:
+    name: epel-release
+    state: present
+  become: true
+  when:
+    - errbot_startup == 'supervisor'
+    - ansible_facts['os_family'] == 'RedHat'
+    - option_install_epel
+  tags:
+    - errbot
 
-  - name: Errbot | create venv
-    pip:
-#    requirements: {{ errbot_install_dir }}/requirements.txt
-     name: errbot
-     virtualenv: "{{ errbot_venv_dir }}"
-     virtualenv_command: /usr/local/bin/python3 -m venv
-    retries: 3
-    register: result
-    until: result is not failed
-    become: yes
-    tags:
-      - errbot
+- name: Errbot | Install supervisor when managed by it
+  ansible.builtin.package:
+    name: "{{ errbot_supervisor_packages[ansible_facts['os_family']] | default(errbot_supervisor_packages['Debian']) }}"
+    state: present
+  become: true
+  retries: 3
+  delay: 10
+  register: errbot_supervisor_install
+  until: errbot_supervisor_install is not failed
+  when: errbot_startup == 'supervisor'
+  tags:
+    - errbot
 
-  - name: Errbot | slack dependencies
-    pip:
-      name: slackclient
-      virtualenv: "{{ errbot_venv_dir }}"
-    retries: 3
-    register: result
-    until: result is not failed
-    become: yes
-    when: errbot_effective_backend == "Slack"
-    tags:
-      - errbot
+- name: Errbot | Create errbot group
+  # Explicit group: busybox adduser (alpine) creates NO same-named group
+  # implicitly, and later chgrp on the data/log dirs would fail.
+  ansible.builtin.group:
+    name: "{{ errbot_user }}"
+    system: true
+  become: true
+  tags:
+    - errbot
 
-  - name: Errbot | Startup supervisord
-    template: src="templates/startup/supervisor.conf.j2" dest=/etc/supervisor/conf.d/errbot.conf
-    become: yes
-    when: errbot_startup == "supervisord"
-    tags:
-      - errbot
+- name: Errbot | Create errbot system user
+  ansible.builtin.user:
+    name: "{{ errbot_user }}"
+    group: "{{ errbot_user }}"
+    create_home: false
+    shell: /bin/false
+    system: true
+  become: true
+  tags:
+    - errbot
 
-  - name: Errbot | Startup systemd
-    template: src="templates/startup/systemd.j2" dest=/etc/systemd/system/errbot.service
-    become: yes
-    when: errbot_startup == "systemd"
-    tags:
-      - errbot
+- name: Errbot | Ensure directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  with_items:
+    - "{{ errbot_install_dir }}"
+    - "{{ errbot_venv_dir }}"
+    - "{{ errbot_extra_backend_dir }}"
+  become: true
+  tags:
+    - errbot
 
-  - name: Errbot | Configurations
-    template: src="templates/errconfig/{{ item }}.j2" dest="{{ errbot_install_dir }}/{{ item }}"
-    with_items:
-      - config.py
-      - config-template.py
-    become: yes
-    tags:
-      - errbot
+- name: Errbot | Ensure writeable directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ errbot_user }}"
+    group: "{{ errbot_user }}"
+    mode: "0755"
+  with_items:
+    - "{{ errbot_data_dir }}"
+    - "{{ errbot_log_dir }}"
+  become: true
+  tags:
+    - errbot
 
-  - name: Errbot | Configure systemd
-    service: name="errbot" enabled=yes state=restarted
-    become: yes
-    when: errbot_startup == "systemd"
-    tags:
-      - errbot
+# Backend extras: errbot 6.2.0 removed the built-in Slack backends — the
+# Slack backend now ships as the `slack` pip extra. Built-in backends
+# (irc/telegram/xmpp) map to their pip extras too; unmapped backends are
+# external plugin packages the user installs via errbot_extra_deps.
+- name: Errbot | Create venv and install errbot with backend extra
+  ansible.builtin.pip:
+    name: "{{ ('errbot[' ~ errbot_backend_extras[errbot_effective_backend] ~ ']') if errbot_effective_backend in (errbot_backend_extras | default({})) else 'errbot' }}"
+    virtualenv: "{{ errbot_venv_dir }}"
+    virtualenv_command: "{{ errbot_python_interpreter }} -m venv"
+  retries: 3
+  delay: 10
+  register: errbot_pip_install
+  until: errbot_pip_install is not failed
+  become: true
+  tags:
+    - errbot
+
+- name: Errbot | Install extra pip dependencies
+  ansible.builtin.pip:
+    name: "{{ errbot_extra_deps }}"
+    virtualenv: "{{ errbot_venv_dir }}"
+  retries: 3
+  delay: 10
+  register: errbot_extra_pip_install
+  until: errbot_extra_pip_install is not failed
+  become: true
+  when: errbot_extra_deps | length > 0
+  tags:
+    - errbot
+
+- name: Errbot | Startup supervisord
+  ansible.builtin.template:
+    src: "startup/supervisor.conf.j2"
+    dest: "{{ supervisor_confd_path }}/errbot.conf"
+    mode: "0644"
+  become: true
+  register: errbot_supervisor_config
+  when: errbot_startup == 'supervisor'
+  tags:
+    - errbot
+
+- name: Errbot | Startup systemd
+  ansible.builtin.template:
+    src: "startup/systemd.j2"
+    dest: /etc/systemd/system/errbot.service
+    mode: "0644"
+  become: true
+  register: errbot_systemd_config
+  when:
+    - errbot_startup == 'systemd'
+    - ansible_service_mgr == 'systemd'
+  tags:
+    - errbot
+
+- name: Errbot | Startup OpenRC (systemd startup on an OpenRC host)
+  ansible.builtin.template:
+    src: "startup/errbot.openrc.j2"
+    dest: /etc/init.d/errbot
+    mode: "0755"
+  become: true
+  register: errbot_openrc_config
+  when:
+    - errbot_startup == 'systemd'
+    - ansible_service_mgr == 'openrc'
+  tags:
+    - errbot
+
+- name: Errbot | Configurations
+  ansible.builtin.template:
+    src: "errconfig/{{ item }}.j2"
+    dest: "{{ errbot_install_dir }}/{{ item }}"
+    mode: "0644"
+  with_items:
+    - config.py
+    - config-template.py
+  become: true
+  register: errbot_app_config
+  tags:
+    - errbot
+
+# Inline critical sequencing (NOT a handler — see file header): restart the
+# service only when a unit/config change actually happened, keeping the
+# molecule idempotence step green.
+- name: Errbot | Configure systemd service state
+  ansible.builtin.systemd:
+    name: errbot
+    enabled: true
+    daemon_reload: true
+    state: "{{ 'restarted' if (errbot_systemd_config.changed or errbot_app_config.changed) else 'started' }}"
+  become: true
+  when:
+    - errbot_startup == 'systemd'
+    - ansible_service_mgr == 'systemd'
+  tags:
+    - errbot
+
+- name: Errbot | Configure errbot service state (OpenRC)
+  # ansible.builtin.service re-reports changed on openrc replays (molecule
+  # idempotence gate), so drive rc-update/rc-service directly, mirroring the
+  # sa-jupyterhub honest-start pattern: status rc 0 = started, 32 = crashed
+  # (zap first, exactly what the old service module did), anything else =
+  # stopped; a unit/config change on a running service forces a restart.
+  vars:
+    errbot_openrc_restart: "{{ errbot_openrc_config.changed | default(false) or errbot_app_config.changed }}"
+  ansible.builtin.shell: |
+    set -o pipefail
+    did=0
+    if rc-update show default 2>/dev/null | grep -qw errbot; then
+      :
+    else
+      rc-update add errbot default || exit 1
+      did=1
+    fi
+    st=$(rc-service errbot status >/dev/null 2>&1; echo $?)
+    if [ "$st" != "0" ]; then
+      [ "$st" = "32" ] && rc-service errbot zap >/dev/null 2>&1
+      rc-service errbot start || exit 1
+      did=1
+    elif [ "{{ errbot_openrc_restart | string | lower }}" = "true" ]; then
+      rc-service errbot restart || exit 1
+      did=1
+    fi
+    [ "$did" -eq 1 ] && echo __changed__
+    exit 0
+  register: errbot_openrc_state
+  changed_when: "'__changed__' in errbot_openrc_state.stdout"
+  become: true
+  when:
+    - errbot_startup == 'systemd'
+    - ansible_service_mgr == 'openrc'
+  tags:
+    - errbot
+
+- name: Errbot | Configure supervisor service state
+  ansible.builtin.service:
+    name: supervisor
+    enabled: true
+    state: started
+  become: true
+  when: errbot_startup == 'supervisor'
+  tags:
+    - errbot

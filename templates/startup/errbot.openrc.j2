@@ -1,0 +1,30 @@
+#!/sbin/openrc-run
+# OpenRC service for errbot (Alpine matrix platform). "systemd" startup on
+# an OpenRC host renders this unit instead — errbot_startup: systemd means
+# "run as a native service".
+# Traps mirrored from sa-jupyterhub: prepend (not replace) PATH so helpers
+# and plugin installs resolve inside the shell openrc-run sources; logs go
+# to the errbot-owned log dir (start-stop-daemon opens them AFTER dropping
+# to command_user, so root-owned dirs would kill the daemon pre-exec);
+# directory= mirrors the systemd unit's WorkingDirectory.
+
+name="errbot"
+description="Errbot chatbot"
+command="{{ errbot_venv_dir }}/bin/errbot"
+command_args="--config {{ errbot_install_dir }}/config.py"
+command_user="{{ errbot_user }}:{{ errbot_user }}"
+command_background="yes"
+pidfile="/run/errbot.pid"
+directory="{{ errbot_install_dir }}"
+output_log="{{ errbot_log_dir }}/errbot-openrc.out.log"
+error_log="{{ errbot_log_dir }}/errbot-openrc.err.log"
+# errbot spawns plugin installs via its own interpreter; keep the venv
+# first on PATH anyway (mirrors systemd Environment= behavior).
+export PATH="{{ errbot_venv_dir }}/bin:/usr/local/bin:$PATH"
+export LC_ALL="en_US.UTF-8"
+export HOME="{{ errbot_data_dir }}"
+
+depend() {
+	need net
+	use logger
+}
