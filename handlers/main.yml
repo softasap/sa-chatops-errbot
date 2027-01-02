@@ -1,2 +1,6 @@
 ---
 # handlers file for sa-chatops-errbot
+# (service restart is deliberately inline in tasks_errbot.yml, not a
+# handler — role handlers are not reachable via notify from include_role
+# flows in the molecule scenarios under ansible 2.18; see the render task
+# comment there.)

@@ -1,11 +1,18 @@
 [Unit]
 Description=Errbot chatbot
-After=network.service
+Documentation=https://errbot.readthedocs.org/
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Environment="LC_ALL=en_US.UTF-8"
 ExecStart={{ errbot_venv_dir }}/bin/errbot --config {{ errbot_install_dir }}/config.py
 WorkingDirectory={{ errbot_install_dir }}
 User={{ errbot_user }}
+Group={{ errbot_user }}
 Restart=always
+RestartSec=10
 KillSignal=SIGINT
+
+[Install]
+WantedBy=multi-user.target
