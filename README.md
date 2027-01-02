@@ -104,6 +104,12 @@ The verifier checks the venv layout, runs the installed `errbot --version` binar
 
 Standalone box provisioning: see `box-example/` in sibling roles for the modern env-driven `provision_box.sh` pattern (this role ships no box-example of its own).
 
+## Migration notes
+
+### From 0.9.0
+
+- `option_install_python` — removed. The vendored Python source builds are gone and the role installs the distro python3 unconditionally.
+
 Copyright and license
 ---------------------
 
