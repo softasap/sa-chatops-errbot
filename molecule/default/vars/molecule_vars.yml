@@ -1,0 +1,5 @@
+---
+# molecule default vars for sa-chatops-errbot — intentionally light: the
+# role's own defaults (Slack backend + errbot[slack] extra, systemd
+# startup) are the behavior under test; override errbot_effective_backend /
+# errbot_startup per host here if a scenario needs a different shape.

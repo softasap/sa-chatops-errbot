@@ -1,2 +1,32 @@
 ---
-# vars file for sa-chatops-errbot
+# Python interpreter used to build the bot venv. errbot 6.x requires
+# Python >= 3.10: Ubuntu jammy/noble and Debian bookworm/trixie ship 3.10+
+# as /usr/bin/python3, Alpine 3.19 ships 3.11, but EL9's default python3 is
+# 3.9 — use the distro's python3.12 application package there instead.
+errbot_python_interpreter: "{{ '/usr/bin/python3.12' if ansible_facts['os_family'] == 'RedHat' else '/usr/bin/python3' }}"
+
+# OS packages providing the interpreter + venv/pip support per platform.
+errbot_python_packages:
+  Debian:
+    - python3
+    - python3-venv
+    - python3-pip
+  RedHat:
+    # python3-packaging: ansible's pip module itself executes under the
+    # ansible interpreter (molecule pins /usr/bin/python3 = python3.9 on
+    # EL9), which imports `packaging` — absent on a minimal rocky9.
+    - python3.12
+    - python3.12-pip
+    - python3-packaging
+  Alpine:
+    - python3
+    - py3-pip
+
+# supervisor distro packages (EL: supervisor lives in EPEL)
+errbot_supervisor_packages:
+  Debian:
+    - supervisor
+  RedHat:
+    - supervisor
+  Alpine:
+    - supervisor
